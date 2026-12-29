@@ -21,6 +21,7 @@ import gzip
 import json
 import os
 import random
+import subprocess
 import sys
 import time
 
@@ -31,6 +32,10 @@ from farm.engines import Engines, compile_engines, AK_SETTINGS, SEEDED  # noqa: 
 WJ_SEED_SLACK = 3
 FRESH_ROUNDS, BREADTH_ROUNDS, DEEP_ROUNDS = 3000, 4000, 20000
 FRESH_WJ_CAP, TILE, DEEP_N = 30, 40, 10
+GCG_SECS = int(os.environ.get("GCG_SECS", "3600"))
+GCG_PUZZLES = int(os.environ.get("GCG_PUZZLES", "4"))
+GCG_STARTS = int(os.environ.get("GCG_STARTS", "2"))
+GCG_THREADS = int(os.environ.get("GCG_THREADS", "4"))
 
 
 def main():
@@ -162,6 +167,66 @@ def main():
             start = rnd.choice([json.loads(s) for s in ARCH[k] if len(json.loads(s)) == len(BEST[k])] or [None])
         accept(k, eng.ak(engine, k, rnd.choice(AK_SETTINGS[engine]), rnd.randrange(1, 2**31), timeout=600, start=start), engine)
 
+    def gcg_pass():
+        """Run fleongg's slow-cooling GCG on this slice's highest-priority puzzles."""
+        base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        gcg_dir = os.path.join(base_dir, "third_party", "slow_cooling")
+        exe = "/tmp/santa_gcg"
+        if not os.path.exists(exe):
+            cc = subprocess.run(["g++", "-O3", "-march=native", "-std=c++20", "-pthread",
+                                 os.path.join(gcg_dir, "gcg.cpp"), "-o", exe],
+                                capture_output=True, text=True, timeout=600)
+            if cc.returncode != 0:
+                log("gcg compile failed: " + cc.stderr[-300:])
+                return
+        targets = order[:min(len(order), GCG_PUZZLES)]
+        jobs = []
+        for k in targets:
+            starts = [BEST[k]]
+            bk = json.dumps(BEST[k], separators=(",", ":"))
+            alts = [p for p in SEEDS[k] if len(p) <= len(BEST[k]) + 8 and json.dumps(p, separators=(",", ":")) != bk]
+            rnd.shuffle(alts)
+            starts.extend(alts[:max(0, GCG_STARTS - 1)])
+            for prog in starts[:GCG_STARTS]:
+                jobs.append((k, prog, rnd.randrange(1, 2**31)))
+        if not jobs:
+            return
+        jobfile = "/tmp/gcg_jobs_%d.txt" % os.getpid()
+        outfile = "/tmp/gcg_out_%d.txt" % os.getpid()
+        with open(jobfile, "w", encoding="utf-8", newline="\n") as f:
+            for k, prog, seed in jobs:
+                f.write("J %s %d %d %d\n" % (k, GCG_SECS, seed, len(prog)))
+                for op, x, y, d in prog:
+                    f.write("%s %d %d %d\n" % (op, x, y, d))
+        threads = min(GCG_THREADS, len(jobs))
+        cmd = [exe, "--puzzles", os.path.abspath(a.puzzles), "--best", os.path.abspath(a.base),
+               "--jobs", jobfile, "--threads", str(threads), "--secs", str(GCG_SECS),
+               "--cyc", str(GCG_SECS), "--rb", "0.5", "--cfg", os.path.join(gcg_dir, "anneal.cfg"),
+               "--out", outfile]
+        timeout = max(60, min(GCG_SECS * ((len(jobs) + threads - 1) // threads) + 600, DEADLINE - time.time() + 5))
+        log("gcg pass: %d jobs x %ds on %s threads=%d timeout=%.0fs" % (len(jobs), GCG_SECS, targets, threads, timeout))
+        try:
+            subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            log("gcg timeout")
+        cur, pid = None, None
+        try:
+            for line in open(outfile, encoding="utf-8", errors="ignore"):
+                w = line.split()
+                if not w:
+                    continue
+                if w[0] == "R":
+                    if cur is not None:
+                        accept(pid, [cur], "gcg")
+                    pid, cur = w[1], []
+                elif cur is not None and len(w) >= 4 and w[0] in ("+", "-", "*", "/"):
+                    cur.append([w[0], int(w[1]), int(w[2]), int(w[3])])
+            if cur is not None:
+                accept(pid, [cur], "gcg")
+        except OSError:
+            pass
+        log("gcg pass done: improved=%d" % len(FOUND))
+
     def fresh_pass(tag):
         h = hot if si is None else hot[si::sn]
         if not h:
@@ -181,6 +246,7 @@ def main():
         si, sn = (int(x) for x in a.slice.split("/"))
         order = order[si::sn]
     log("breadth slice: %d puzzles" % len(order))
+    gcg_pass()
     fresh_pass("A")
     cycle = 0
     while time.time() < DEADLINE:
