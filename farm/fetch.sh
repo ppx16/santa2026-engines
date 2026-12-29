@@ -13,7 +13,9 @@ fi
 python3 -m pip install -q --disable-pip-version-check kaggle >/dev/null
 K="python3 -m kaggle"
 $K competitions download -c santa-2026 -f puzzles.csv -p "$DEST" --unzip
-$K kernels output "${MERGE_KERNEL:-alfredchaos/santa-merge-123-775-verified-exact-lab}" -p "$DEST/base"      # submission.csv + seeds.jsonl.gz
-$K datasets download goodpjw2008/santa-2026-dag-lns-programs -f cuts.csv -p "$DEST" --unzip
-$K datasets download goodpjw2008/santa-2026-dag-lns-programs -f lens_history.csv -p "$DEST" --unzip
+# Base programs and seed bank are pinned in this repository (our verified current best).
+cp base/submission.csv "$DEST/base/submission.csv"
+cp base/seeds.jsonl.gz "$DEST/base/seeds.jsonl.gz"
+$K datasets download ghazarosbarseghyan91/santa-2026-program-pool -f cuts.csv -p "$DEST" --unzip
+$K datasets download ghazarosbarseghyan91/santa-2026-program-pool -f lens_history.csv -p "$DEST" --unzip
 ls -la "$DEST" "$DEST/base"

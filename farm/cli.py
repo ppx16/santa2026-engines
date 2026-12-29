@@ -154,14 +154,16 @@ def main():
         accept(k, eng.ak(engine, k, rnd.choice(AK_SETTINGS[engine]), rnd.randrange(1, 2**31), timeout=600, start=start), engine)
 
     def fresh_pass(tag):
-        if not hot:
+        h = hot if si is None else hot[si::sn]
+        if not h:
             return
-        focus, R = hot[:FRESH_WJ_CAP], max(1, min(4, 8 // max(1, len(hot) // 10)))
-        jobs = [(lambda e=e, k=k: ak_job(e, k)) for e in AK_SETTINGS for _ in range(R) for k in hot]
+        # Distribute the hot puzzles across slices; each slice spends one pass on its own share.
+        focus, R = h[:FRESH_WJ_CAP], 1
+        jobs = [(lambda e=e, k=k: ak_job(e, k)) for e in AK_SETTINGS for _ in range(R) for k in h]
         jobs += [(lambda n=n, k=k, r=r: wj_job(n, k, FRESH_ROUNDS, r % 2 == 1))
                  for n in SEEDED for r in range(R) for k in focus]
         eng.run(jobs, DEADLINE)
-        log("%s fresh pass %d hot x%d: %s" % (tag, len(hot), R, eng.stats))
+        log("%s fresh pass %d hot x%d: %s" % (tag, len(h), R, eng.stats))
 
     rank = {k: i for i, k in enumerate(hot)}
     order = sorted(P, key=lambda k: (rank.get(k, 10**6), abs(len(BEST[k]) - 120)))
