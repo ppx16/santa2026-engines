@@ -6,9 +6,19 @@ set -euo pipefail
 DEST="${1:-data}"
 mkdir -p "$DEST/base" "$HOME/.kaggle"
 if [[ -n "${KAGGLE_API_TOKEN:-}" ]]; then
-  if [[ "$KAGGLE_API_TOKEN" == \{* ]]; then printf '%s' "$KAGGLE_API_TOKEN" > "$HOME/.kaggle/kaggle.json"
-  else IFS=: read -r u k <<< "$KAGGLE_API_TOKEN"; printf '{"username":"%s","key":"%s"}\n' "$u" "$k" > "$HOME/.kaggle/kaggle.json"; fi
-  chmod 600 "$HOME/.kaggle/kaggle.json"
+  if [[ "$KAGGLE_API_TOKEN" == \{* ]]; then
+    printf '%s' "$KAGGLE_API_TOKEN" > "$HOME/.kaggle/kaggle.json"
+    chmod 600 "$HOME/.kaggle/kaggle.json"
+  elif [[ "$KAGGLE_API_TOKEN" == KGAT_* ]]; then
+    # New-format access token: the modern Kaggle CLI reads this file or the env var.
+    printf '%s' "$KAGGLE_API_TOKEN" > "$HOME/.kaggle/access_token"
+    chmod 600 "$HOME/.kaggle/access_token"
+    rm -f "$HOME/.kaggle/kaggle.json"
+  else
+    IFS=: read -r u k <<< "$KAGGLE_API_TOKEN"
+    printf '{"username":"%s","key":"%s"}\n' "$u" "$k" > "$HOME/.kaggle/kaggle.json"
+    chmod 600 "$HOME/.kaggle/kaggle.json"
+  fi
 fi
 python3 -m pip install -q --disable-pip-version-check kaggle >/dev/null
 K="python3 -m kaggle"
