@@ -96,6 +96,15 @@ def main():
             if recent and older and min(recent) < min(older):
                 hot.append(row[0])
     hot = [k for k in dict.fromkeys(hot) if k in BEST]
+    # Optional curated focus list (one puzzle id per line) overrides the recent-move list.
+    # This lets successive farm rounds target known gap puzzles or other high-value sets.
+    focus_path = os.path.join(ROOT, "focus_ids.txt")
+    if os.path.exists(focus_path):
+        focus = [ln.strip() for ln in open(focus_path, encoding="utf-8") if ln.strip() and not ln.startswith("#")]
+        focus = [k for k in dict.fromkeys(focus) if k in BEST]
+        if focus:
+            hot = focus
+            log("focus list overrides cuts/lens: %d puzzles" % len(hot))
     log("hot puzzles: %d" % len(hot))
     # ---- engines
     bins = compile_engines()
