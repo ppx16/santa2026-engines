@@ -36,10 +36,11 @@ GCG_SECS = int(os.environ.get("GCG_SECS", "4500"))
 GCG_PUZZLES = int(os.environ.get("GCG_PUZZLES", "1"))
 GCG_STARTS = int(os.environ.get("GCG_STARTS", "8"))
 GCG_THREADS = int(os.environ.get("GCG_THREADS", "4"))
-TW_MODE = os.environ.get("TW_MODE", "1") == "1"
+TW_MODE = os.environ.get("TW_MODE", "0") == "1"
 TW_SECS = int(os.environ.get("TW_SECS", "10800"))
 TW_PUZZLES = int(os.environ.get("TW_PUZZLES", "4"))
 TW_JOBS = int(os.environ.get("TW_JOBS", "4"))
+TW_ENGINES = [x.strip() for x in os.environ.get("TW_ENGINE", "tw_mix").split(",") if x.strip()]
 
 
 def main():
@@ -247,6 +248,7 @@ def main():
         """tw_mix phase powered by ghazarosbarseghyan91's triwalk worker (Apache-2.0)."""
         base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         tri_dir = os.path.join(base_dir, "third_party", "triwalk")
+        engine = TW_ENGINES[(si or 0) % len(TW_ENGINES)]
         exe = "/tmp/santa_triwalk"
         if not os.path.exists(exe):
             cc = subprocess.run(["g++", "-O3", "-march=native", "-std=c++20", "-pthread",
@@ -258,20 +260,25 @@ def main():
         targets = order[:min(len(order), TW_PUZZLES)]
         if not targets:
             return
-        lin_path = "/tmp/tri_lineages_%d.jsonl" % os.getpid()
-        with open(lin_path, "w", encoding="utf-8") as lf:
-            for k in targets:
-                bestkey = key(BEST[k])
-                seen = set()
-                for prog in SEEDS[k]:
-                    pk = key(prog)
-                    if pk == bestkey or pk in seen:
-                        continue
-                    seen.add(pk)
-                    lf.write(json.dumps({"k": k, "p": prog}, separators=(",", ":")) + "\n")
+        pre_lin = os.path.join(base_dir, "focus_lineages.jsonl")
+        if os.path.exists(pre_lin) and os.path.getsize(pre_lin) > 0:
+            lin_path = pre_lin
+            log("using focus_lineages.jsonl (%d bytes)" % os.path.getsize(pre_lin))
+        else:
+            lin_path = "/tmp/tri_lineages_%d.jsonl" % os.getpid()
+            with open(lin_path, "w", encoding="utf-8") as lf:
+                for k in targets:
+                    bestkey = key(BEST[k])
+                    seen = set()
+                    for prog in SEEDS[k]:
+                        pk = key(prog)
+                        if pk == bestkey or pk in seen:
+                            continue
+                        seen.add(pk)
+                        lf.write(json.dumps({"k": k, "p": prog}, separators=(",", ":")) + "\n")
         plan_path = "/tmp/tri_plan_%d.json" % os.getpid()
         useed = a.seed * 100003 + (si or 0)
-        json.dump({"workers": [{"slot": 0, "arm": "tw_mix", "engine": "tw_mix",
+        json.dump({"workers": [{"slot": 0, "arm": engine, "engine": engine,
                                 "ids": targets, "secs": TW_SECS, "seed": useed}]},
                   open(plan_path, "w"))
         out_dir = "/tmp/tri_out_%d" % os.getpid()
@@ -282,8 +289,8 @@ def main():
         cmd = [sys.executable, os.path.join(tri_dir, "worker.py"), "--plan", plan_path, "--slot", "0",
                "--bank", os.path.abspath(a.base), "--puzzles", os.path.abspath(a.puzzles),
                "--out", out_dir, "--hours", str(hours), "--jobs", str(min(TW_JOBS, len(targets)))]
-        log("triwalk tw_mix: %d puzzles x up to %ds, jobs=%d, hours=%.3f" % (
-            len(targets), TW_SECS, min(TW_JOBS, len(targets)), hours))
+        log("triwalk %s: %d puzzles x up to %ds, jobs=%d, hours=%.3f" % (
+            engine, len(targets), TW_SECS, min(TW_JOBS, len(targets)), hours))
         try:
             pr = subprocess.run(cmd, capture_output=True, text=True, env=env, cwd=base_dir,
                                 timeout=max(60, remaining + 500))
@@ -302,7 +309,7 @@ def main():
                         prog = json.loads(r["program"])
                     except Exception:
                         continue
-                    accept(r["id"], [prog], "tw_mix")
+                    accept(r["id"], [prog], engine)
         log("triwalk pass done: improved=%d" % len(FOUND))
 
     rank = {k: i for i, k in enumerate(hot)}
