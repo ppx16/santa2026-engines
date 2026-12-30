@@ -32,15 +32,22 @@ from farm.engines import Engines, compile_engines, AK_SETTINGS, SEEDED  # noqa: 
 WJ_SEED_SLACK = 3
 FRESH_ROUNDS, BREADTH_ROUNDS, DEEP_ROUNDS = 3000, 4000, 20000
 FRESH_WJ_CAP, TILE, DEEP_N = 30, 40, 10
-GCG_SECS = int(os.environ.get("GCG_SECS", "4500"))
-GCG_PUZZLES = int(os.environ.get("GCG_PUZZLES", "1"))
-GCG_STARTS = int(os.environ.get("GCG_STARTS", "8"))
-GCG_THREADS = int(os.environ.get("GCG_THREADS", "4"))
-TW_MODE = os.environ.get("TW_MODE", "0") == "1"
-TW_SECS = int(os.environ.get("TW_SECS", "10800"))
-TW_PUZZLES = int(os.environ.get("TW_PUZZLES", "4"))
-TW_JOBS = int(os.environ.get("TW_JOBS", "4"))
-TW_ENGINES = [x.strip() for x in os.environ.get("TW_ENGINE", "tw_mix").split(",") if x.strip()]
+ROUND_CFG = {}
+_cfg_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "round_config.json")
+if os.path.exists(_cfg_path):
+    try:
+        ROUND_CFG = json.load(open(_cfg_path, encoding="utf-8"))
+    except Exception:
+        ROUND_CFG = {}
+GCG_SECS = int(os.environ.get("GCG_SECS", ROUND_CFG.get("gcg_secs", 4500)))
+GCG_PUZZLES = int(os.environ.get("GCG_PUZZLES", ROUND_CFG.get("gcg_puzzles", 1)))
+GCG_STARTS = int(os.environ.get("GCG_STARTS", ROUND_CFG.get("gcg_starts", 8)))
+GCG_THREADS = int(os.environ.get("GCG_THREADS", ROUND_CFG.get("gcg_threads", 4)))
+TW_MODE = os.environ.get("TW_MODE", str(ROUND_CFG.get("tw_mode", 0))) == "1"
+TW_SECS = int(os.environ.get("TW_SECS", ROUND_CFG.get("tw_secs", 10800)))
+TW_PUZZLES = int(os.environ.get("TW_PUZZLES", ROUND_CFG.get("tw_puzzles", 4)))
+TW_JOBS = int(os.environ.get("TW_JOBS", ROUND_CFG.get("tw_jobs", 4)))
+TW_ENGINES = [x.strip() for x in os.environ.get("TW_ENGINE", ROUND_CFG.get("tw_engine", "tw_mix")).split(",") if x.strip()]
 
 
 def main():
