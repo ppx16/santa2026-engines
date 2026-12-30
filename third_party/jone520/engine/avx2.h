@@ -88,7 +88,13 @@ static inline M8 operator<=(Z x, u64 y) {
 }
 namespace v2 {
 V2I u64 byteMask(M8 k) {
+#if defined(__BMI2__)
     return _pdep_u64((u64)k, 0x0101010101010101ULL) * 0xFFULL;
+#else
+    u64 r = 0;
+    for (int i = 0; i < 8; i++) if (k & (1u << i)) r |= 0xFFULL << (8 * i);
+    return r;
+#endif
 }
 V2I bool any(Z x) {
     __m256i o = _mm256_or_si256(x.a, x.b);
