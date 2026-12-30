@@ -32,9 +32,9 @@ from farm.engines import Engines, compile_engines, AK_SETTINGS, SEEDED  # noqa: 
 WJ_SEED_SLACK = 3
 FRESH_ROUNDS, BREADTH_ROUNDS, DEEP_ROUNDS = 3000, 4000, 20000
 FRESH_WJ_CAP, TILE, DEEP_N = 30, 40, 10
-GCG_SECS = int(os.environ.get("GCG_SECS", "3600"))
-GCG_PUZZLES = int(os.environ.get("GCG_PUZZLES", "4"))
-GCG_STARTS = int(os.environ.get("GCG_STARTS", "2"))
+GCG_SECS = int(os.environ.get("GCG_SECS", "4500"))
+GCG_PUZZLES = int(os.environ.get("GCG_PUZZLES", "1"))
+GCG_STARTS = int(os.environ.get("GCG_STARTS", "8"))
 GCG_THREADS = int(os.environ.get("GCG_THREADS", "4"))
 
 
