@@ -48,6 +48,10 @@ TW_SECS = int(os.environ.get("TW_SECS", ROUND_CFG.get("tw_secs", 10800)))
 TW_PUZZLES = int(os.environ.get("TW_PUZZLES", ROUND_CFG.get("tw_puzzles", 4)))
 TW_JOBS = int(os.environ.get("TW_JOBS", ROUND_CFG.get("tw_jobs", 4)))
 TW_ENGINES = [x.strip() for x in os.environ.get("TW_ENGINE", ROUND_CFG.get("tw_engine", "tw_mix")).split(",") if x.strip()]
+J520_MODE = os.environ.get("J520_MODE", str(ROUND_CFG.get("j520_mode", 0))) == "1"
+J520_SECS = int(os.environ.get("J520_SECS", ROUND_CFG.get("j520_secs", 9000)))
+J520_INSTANCES = int(os.environ.get("J520_INSTANCES", ROUND_CFG.get("j520_instances", 4)))
+J520_PUZZLES = int(os.environ.get("J520_PUZZLES", ROUND_CFG.get("j520_puzzles", 1)))
 
 
 def main():
@@ -239,6 +243,143 @@ def main():
             pass
         log("gcg pass done: improved=%d" % len(FOUND))
 
+    def j520_pass():
+        """Run jone520's value-set population search on this worker's focus target(s).
+
+        Each instance gets a near-length value-set population (current best plus
+        alternative-lineage seeds) and different RNG seeds / modes.  Output PLAN
+        lines are parsed and exact-replayed before acceptance.  Returns False if
+        the engine cannot be compiled, so the caller can fall back to GCG.
+        """
+        base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        src_dir = os.path.join(base_dir, "third_party", "jone520", "engine")
+        exe = "/tmp/santa_j520"
+        if not os.path.exists(exe):
+            cc = subprocess.run(["g++", "-O3", "-march=native", "-std=c++20", "-pthread",
+                                 "-I", src_dir, os.path.join(src_dir, "long.cpp"), "-o", exe],
+                                capture_output=True, text=True, timeout=600)
+            if cc.returncode != 0:
+                log("j520 compile failed: " + (cc.stderr or "")[-500:])
+                return False
+        targets = order[:min(len(order), J520_PUZZLES)]
+        if not targets:
+            return False
+        started = False
+        for k in targets:
+            st, tg, limit, regs_n = P[k]
+            starts = set(st)
+            cur = BEST[k]
+            cur_len = len(cur)
+            cand = [cur] + [p for p in SEEDS[k] if len(p) <= cur_len + 8]
+            graphs, seen = [], set()
+            for prog in cand:
+                if replay(P[k], prog) is None:
+                    continue
+                regs = list(st) + [None] * (regs_n - len(st))
+                produced = set(st)
+                for op, i, j, d in prog:
+                    x, y = regs[i], regs[j]
+                    if op == "+":
+                        v = x + y
+                    elif op == "-":
+                        v = x - y
+                    elif op == "*":
+                        v = x * y
+                    else:
+                        v = x // y
+                    regs[d] = v
+                    produced.add(v)
+                vals = tuple(sorted(v for v in produced if v not in starts))
+                if vals and vals not in seen:
+                    seen.add(vals)
+                    graphs.append(vals)
+                if len(graphs) >= 40:
+                    break
+            if not graphs:
+                log("j520 no valid graphs for " + k)
+                continue
+            remaining = DEADLINE - time.time()
+            if remaining < 180:
+                log("j520 no time left for " + k)
+                break
+            secs = min(J520_SECS, max(60, remaining - 300))
+            procs = []
+            for i in range(max(1, J520_INSTANCES)):
+                cur_vals = graphs[0]
+                alts = graphs[1:]
+                if i == 0:
+                    chosen = [cur_vals] + alts[:12]
+                else:
+                    subset = alts[i - 1::max(1, J520_INSTANCES - 1)] if alts else []
+                    chosen = [cur_vals] + (subset or alts)[:8]
+                # Keep order deterministic and remove duplicates.
+                uniq, used = [], set()
+                for g in chosen:
+                    if g not in used:
+                        used.add(g)
+                        uniq.append(g)
+                mode = 6 if i == J520_INSTANCES - 1 and J520_INSTANCES > 1 else 5
+                seed = rnd.randrange(1, 2**31)
+                inp = "/tmp/j520_%d_%s_%d.in" % (os.getpid(), k, i)
+                outp = inp + ".out"
+                with open(inp, "w", encoding="utf-8", newline="\n") as f:
+                    f.write("%s %d %d %d %d %.1f 48.0 %d\n" % (
+                        k, seed, mode, cur_len, cur_len - 1, secs, len(uniq)))
+                    for vals in uniq:
+                        f.write(str(len(vals)) + " " + " ".join(map(str, vals)) + "\n")
+                fi = open(inp, "rb")
+                fo = open(outp, "wb")
+                pi = subprocess.Popen([exe], stdin=fi, stdout=fo, stderr=subprocess.STDOUT,
+                                      cwd=base_dir, close_fds=True)
+                fi.close()
+                procs.append((pi, fo, outp))
+            log("j520 %s: %d instances x %.0fs, seed graphs=%d" % (
+                k, len(procs), secs, len(graphs)))
+            started = True
+            t0 = time.time()
+            for pi, fo, outp in procs:
+                try:
+                    pi.wait(timeout=max(30, secs + 900 - (time.time() - t0)))
+                except subprocess.TimeoutExpired:
+                    pi.kill()
+                    pi.wait()
+                fo.close()
+            for pi, fo, outp in procs:
+                plans = 0
+                rc = pi.returncode
+                try:
+                    for ln in open(outp, encoding="utf-8", errors="ignore"):
+                        w = ln.split()
+                        if len(w) >= 8 and w[0] == "PLAN":
+                            try:
+                                n = int(w[3])
+                                prog = [[w[j], int(w[j + 1]), int(w[j + 2]), int(w[j + 3])]
+                                        for j in range(4, len(w) - 3, 4)]
+                            except Exception:
+                                continue
+                            if len(prog) != n:
+                                continue
+                            plans += 1
+                            if n < len(BEST[k]) and replay(P[k], prog) == n:
+                                accept(k, [prog], "j520")
+                except OSError:
+                    pass
+                tail = ""
+                if rc != 0:
+                    try:
+                        tail = open(outp, encoding="utf-8", errors="ignore").read()[-300:].replace("\n", " | ")
+                    except OSError:
+                        pass
+                log("j520 %s %s rc=%s plans=%d improved=%d%s" % (
+                    k, os.path.basename(outp), rc, plans, len(FOUND),
+                    (" tail=" + tail) if tail else ""))
+                try:
+                    os.remove(outp)
+                    os.remove(outp[:-4])
+                except OSError:
+                    pass
+        return started
+
     def fresh_pass(tag):
         h = hot if si is None else hot[si::sn]
         if not h:
@@ -326,7 +467,12 @@ def main():
         si, sn = (int(x) for x in a.slice.split("/"))
         order = order[si::sn]
     log("breadth slice: %d puzzles" % len(order))
-    if TW_MODE:
+    dedicated_j520 = j520_pass() if J520_MODE else False
+    if J520_MODE and not dedicated_j520:
+        log("j520 unavailable; falling back to standard GCG farm schedule")
+    if dedicated_j520:
+        log("j520 dedicated round complete: improved=%d" % len(FOUND))
+    elif TW_MODE:
         triwalk_pass()
     else:
         gcg_pass()
