@@ -36,6 +36,10 @@ GCG_SECS = int(os.environ.get("GCG_SECS", "4500"))
 GCG_PUZZLES = int(os.environ.get("GCG_PUZZLES", "1"))
 GCG_STARTS = int(os.environ.get("GCG_STARTS", "8"))
 GCG_THREADS = int(os.environ.get("GCG_THREADS", "4"))
+TW_MODE = os.environ.get("TW_MODE", "1") == "1"
+TW_SECS = int(os.environ.get("TW_SECS", "10800"))
+TW_PUZZLES = int(os.environ.get("TW_PUZZLES", "4"))
+TW_JOBS = int(os.environ.get("TW_JOBS", "4"))
 
 
 def main():
@@ -239,6 +243,68 @@ def main():
         eng.run(jobs, DEADLINE)
         log("%s fresh pass %d hot x%d: %s" % (tag, len(h), R, eng.stats))
 
+    def triwalk_pass():
+        """tw_mix phase powered by ghazarosbarseghyan91's triwalk worker (Apache-2.0)."""
+        base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        tri_dir = os.path.join(base_dir, "third_party", "triwalk")
+        exe = "/tmp/santa_triwalk"
+        if not os.path.exists(exe):
+            cc = subprocess.run(["g++", "-O3", "-march=native", "-std=c++20", "-pthread",
+                                 os.path.join(tri_dir, "triwalk.cpp"), "-o", exe],
+                                capture_output=True, text=True, timeout=600)
+            if cc.returncode != 0:
+                log("triwalk compile failed: " + cc.stderr[-500:])
+                return
+        targets = order[:min(len(order), TW_PUZZLES)]
+        if not targets:
+            return
+        lin_path = "/tmp/tri_lineages_%d.jsonl" % os.getpid()
+        with open(lin_path, "w", encoding="utf-8") as lf:
+            for k in targets:
+                bestkey = key(BEST[k])
+                seen = set()
+                for prog in SEEDS[k]:
+                    pk = key(prog)
+                    if pk == bestkey or pk in seen:
+                        continue
+                    seen.add(pk)
+                    lf.write(json.dumps({"k": k, "p": prog}, separators=(",", ":")) + "\n")
+        plan_path = "/tmp/tri_plan_%d.json" % os.getpid()
+        useed = a.seed * 100003 + (si or 0)
+        json.dump({"workers": [{"slot": 0, "arm": "tw_mix", "engine": "tw_mix",
+                                "ids": targets, "secs": TW_SECS, "seed": useed}]},
+                  open(plan_path, "w"))
+        out_dir = "/tmp/tri_out_%d" % os.getpid()
+        os.makedirs(out_dir, exist_ok=True)
+        remaining = DEADLINE - time.time()
+        hours = max(0.02, (remaining + 210.0) / 3600.0)
+        env = dict(os.environ, TRIWALK_EXE=exe, LINEAGES=lin_path, PYTHONUNBUFFERED="1")
+        cmd = [sys.executable, os.path.join(tri_dir, "worker.py"), "--plan", plan_path, "--slot", "0",
+               "--bank", os.path.abspath(a.base), "--puzzles", os.path.abspath(a.puzzles),
+               "--out", out_dir, "--hours", str(hours), "--jobs", str(min(TW_JOBS, len(targets)))]
+        log("triwalk tw_mix: %d puzzles x up to %ds, jobs=%d, hours=%.3f" % (
+            len(targets), TW_SECS, min(TW_JOBS, len(targets)), hours))
+        try:
+            pr = subprocess.run(cmd, capture_output=True, text=True, env=env, cwd=base_dir,
+                                timeout=max(60, remaining + 500))
+            if pr.stdout:
+                for ln in pr.stdout.strip().splitlines()[-12:]:
+                    log("triwalk: " + ln)
+            if pr.returncode != 0:
+                log("triwalk rc=%d stderr=%s" % (pr.returncode, (pr.stderr or "")[-500:]))
+        except subprocess.TimeoutExpired:
+            log("triwalk timeout; parsing partial improved.csv")
+        imp = os.path.join(out_dir, "improved.csv")
+        if os.path.exists(imp):
+            with open(imp, encoding="utf-8", newline="") as f:
+                for r in csv.DictReader(f):
+                    try:
+                        prog = json.loads(r["program"])
+                    except Exception:
+                        continue
+                    accept(r["id"], [prog], "tw_mix")
+        log("triwalk pass done: improved=%d" % len(FOUND))
+
     rank = {k: i for i, k in enumerate(hot)}
     order = sorted(P, key=lambda k: (rank.get(k, 10**6), abs(len(BEST[k]) - 120)))
     si = sn = None
@@ -246,31 +312,34 @@ def main():
         si, sn = (int(x) for x in a.slice.split("/"))
         order = order[si::sn]
     log("breadth slice: %d puzzles" % len(order))
-    gcg_pass()
-    fresh_pass("A")
-    cycle = 0
-    while time.time() < DEADLINE:
-        for i in range(0, len(order), TILE):
-            if time.time() > DEADLINE:
+    if TW_MODE:
+        triwalk_pass()
+    else:
+        gcg_pass()
+        fresh_pass("A")
+        cycle = 0
+        while time.time() < DEADLINE:
+            for i in range(0, len(order), TILE):
+                if time.time() > DEADLINE:
+                    break
+                sl = order[i:i + TILE]
+                jobs = [(lambda e=e, k=k, fa=(i // TILE) % 2 == 1: ak_job(e, k, fa)) for e in AK_SETTINGS for k in sl]
+                jobs += [(lambda n=n, k=k, r=r: wj_job(n, k, BREADTH_ROUNDS, r % 2 == 0 or n == "wj_anneal_diverse"))
+                         for n in SEEDED for r in range(2) for k in sl]
+                jobs += [(lambda k=k: wj_job("wj_anneal", k, 1500, False)) for k in sl]
+                jobs += [(lambda k=k: wj_job("wj_compact_rotate", k, 600, False)) for k in sl]
+                eng.run(jobs, DEADLINE)
+                log("breadth tile %d (%d-%d): %s | improved %d" % (cycle * 1000 + i // TILE, i, i + len(sl), eng.stats, len(FOUND)))
+                if time.time() > DEADLINE:
+                    break
+            if si in (None, 0) and hot:
+                deep = hot[:DEEP_N]
+                jobs = [(lambda n=n, k=k: wj_job(n, k, DEEP_ROUNDS, True)) for n in ("wj_anneal_diverse", "wj_anneal_seeded") for k in deep]
+                eng.run(jobs, DEADLINE)
+                log("deep %dk on %d hottest: %s | improved %d" % (DEEP_ROUNDS // 1000, len(deep), eng.stats, len(FOUND)))
+            cycle += 1
+            if eng.stats["skip"] > 0:
                 break
-            sl = order[i:i + TILE]
-            jobs = [(lambda e=e, k=k, fa=(i // TILE) % 2 == 1: ak_job(e, k, fa)) for e in AK_SETTINGS for k in sl]
-            jobs += [(lambda n=n, k=k, r=r: wj_job(n, k, BREADTH_ROUNDS, r % 2 == 0 or n == "wj_anneal_diverse"))
-                     for n in SEEDED for r in range(2) for k in sl]
-            jobs += [(lambda k=k: wj_job("wj_anneal", k, 1500, False)) for k in sl]
-            jobs += [(lambda k=k: wj_job("wj_compact_rotate", k, 600, False)) for k in sl]
-            eng.run(jobs, DEADLINE)
-            log("breadth tile %d (%d-%d): %s | improved %d" % (cycle * 1000 + i // TILE, i, i + len(sl), eng.stats, len(FOUND)))
-            if time.time() > DEADLINE:
-                break
-        if si in (None, 0) and hot:
-            deep = hot[:DEEP_N]
-            jobs = [(lambda n=n, k=k: wj_job(n, k, DEEP_ROUNDS, True)) for n in ("wj_anneal_diverse", "wj_anneal_seeded") for k in deep]
-            eng.run(jobs, DEADLINE)
-            log("deep %dk on %d hottest: %s | improved %d" % (DEEP_ROUNDS // 1000, len(deep), eng.stats, len(FOUND)))
-        cycle += 1
-        if eng.stats["skip"] > 0:
-            break
     summary = dict(seed=a.seed, slice=a.slice, minutes=a.minutes, improved=len(FOUND),
                    gain=sum(len(BEST[k]) - len(FOUND[k]) for k in FOUND), total=sum(len(FOUND.get(k, BEST[k])) for k in P),
                    stats=eng.stats, archive=sum(len(v) for v in ARCH.values()), elapsed=round(time.time() - T0), log=LOG[-40:])
