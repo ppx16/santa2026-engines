@@ -255,7 +255,10 @@ def main():
         src_dir = os.path.join(base_dir, "third_party", "jone520", "engine")
         exe = "/tmp/santa_j520"
         if not os.path.exists(exe):
-            cc = subprocess.run(["g++", "-O3", "-march=native", "-std=c++20", "-pthread",
+            # The upstream AVX-512 branch does not compile with GCC 15 (simd.h byteMask
+            # type mismatch on several Actions runners).  Force the tested AVX2/BMI2
+            # fallback with x86-64-v3 so every runner compiles deterministically.
+            cc = subprocess.run(["g++", "-O3", "-march=x86-64-v3", "-std=c++20", "-pthread",
                                  "-I", src_dir, os.path.join(src_dir, "long.cpp"), "-o", exe],
                                 capture_output=True, text=True, timeout=600)
             if cc.returncode != 0:
